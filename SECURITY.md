@@ -44,4 +44,4 @@ A mutation suite disables each guard in turn (account allowlist in the registry 
 
 Reading, drafting and sending are deployed and in use; labels, archive and Trash are deployed and tested, not yet exercised on a real mailbox. Phase 3 hardening is complete: durable audit log, rate limits, runbook, and an adversarial review whose nine confirmed findings are fixed and kept as regression tests (`docs/security-review.md`). An independent human security review follows.
 
-Attachments (reading, download links, files on drafts) were added on 2026-12-22. They are tested against a fake Gmail and in the Workers runtime, are not yet deployed, and were built after the adversarial review: they have had no review beyond this project's own tests.
+Attachments (reading, download links, files on drafts) were added on 2026-12-22. They are tested against a fake Gmail and in the Workers runtime, were deployed the same day, and were built after the adversarial review: they have had no review beyond this project's own tests.
