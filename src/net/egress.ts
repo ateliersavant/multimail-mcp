@@ -6,7 +6,7 @@
  * The rules name each Gmail call this server makes and nothing more. The `gmail.modify` scope would also let a token
  * send a message directly, trash single messages, import or insert mail, or change many messages at once; none of
  * those paths is reachable from here. Labels and Trash are reachable only per thread or message, through the
- * organising tools.
+ * organising tools. Attachments are read one at a time from one message; uploads exist for drafts only.
  */
 export class EgressDeniedError extends Error {
   constructor(reason: string, url: URL) {
@@ -41,6 +41,8 @@ export const GOOGLE_EGRESS: EgressPolicy = new Map<string, readonly EgressRule[]
       gmail("GET", "threads"),
       gmail("GET", "threads/{id}"),
       gmail("GET", "messages/{id}"),
+      // One attachment of one message: read, download link, or copy into a draft of the same mailbox.
+      gmail("GET", "messages/{id}/attachments/{id}"),
       gmail("GET", "labels"),
       gmail("GET", "settings/sendAs"),
       gmail("GET", "drafts"),
@@ -53,6 +55,10 @@ export const GOOGLE_EGRESS: EgressPolicy = new Map<string, readonly EgressRule[]
       gmail("POST", "messages/{id}/modify"),
       gmail("POST", "threads/{id}/trash"),
       gmail("POST", "threads/{id}/untrash"),
+      // Drafts too large for the JSON endpoint (drafts with attachments). Drafts only: there is no upload rule for
+      // messages, so nothing can be sent, imported or inserted this way.
+      { method: "POST", path: "/upload/gmail/v1/users/{mailbox}/drafts" },
+      { method: "PUT", path: "/upload/gmail/v1/users/{mailbox}/drafts/{id}" },
     ],
   ],
   // accounts.google.com is where the user's BROWSER goes to sign in; the Worker never fetches it.

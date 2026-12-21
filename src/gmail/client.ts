@@ -6,9 +6,15 @@
  */
 import type { FetchLike } from "../net/egress.js";
 import type { ResolvedMailbox } from "../tenants/registry.js";
+import { b64urlEncode, utf8 } from "../auth/encoding.js";
+import { attachmentDataStream } from "./attachment-stream.js";
 import type { DelegationTokenSource } from "./delegation.js";
 
 export const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/";
+/** Media uploads (drafts with attachments). Same host, same mailbox-in-the-path rule. */
+export const GMAIL_UPLOAD_BASE = "https://gmail.googleapis.com/upload/gmail/v1/users/";
+/** Above this many characters of message, a draft goes through the upload endpoint instead of the JSON one. */
+export const UPLOAD_THRESHOLD_CHARS = 2_500_000;
 
 export type GmailErrorCode = "gmail_unauthorized" | "gmail_forbidden" | "gmail_not_found" | "gmail_rate_limited" | "gmail_bad_request" | "gmail_unavailable" | "gmail_error" | "gmail_malformed_response" | "gmail_bad_id";
 
@@ -31,6 +37,8 @@ export class GmailApiError extends Error {
  */
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DRAFT_ID = /^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/;
+/** Attachment ids are long opaque tokens that Gmail issues afresh with every read of a message. */
+const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,4096}$/;
 export function assertGmailId(kind: "thread" | "message" | "draft", id: string, account: string): void {
   const ok = kind === "draft" ? DRAFT_ID.test(id) : GMAIL_ID.test(id);
   if (!ok) throw new GmailApiError("gmail_bad_id", 0, account, `"${id.slice(0, 40)}" is not a valid Gmail ${kind} id for ${account}.`);
@@ -131,6 +139,11 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
 /** Reads say "No mail was read"; writes say nothing was changed. The wording matters to a model deciding to retry. */
 type Effect = "read" | "write";
 
+/** Gmail's `raw` field: the whole message, base64url without padding. */
+function toRaw(mime: string): string {
+  return b64urlEncode(utf8(mime));
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -216,13 +229,19 @@ export class GmailClient {
    * Google rejected the credentials before doing anything, so the retry is safe even for a send. A 204 is `undefined`.
    */
   private async request(target: ResolvedMailbox, method: Method, path: string, params: Readonly<Record<string, string | readonly string[] | undefined>>, body: unknown, what: string, effect: Effect): Promise<unknown> {
-    const account = target.mailbox.address;
-    const url = new URL(`${GMAIL_API_BASE}${encodeURIComponent(account)}/${path}`);
+    const url = new URL(`${GMAIL_API_BASE}${encodeURIComponent(target.mailbox.address)}/${path}`);
     for (const [k, v] of Object.entries(params)) {
       if (v === undefined) continue;
       if (typeof v === "string") url.searchParams.set(k, v);
       else for (const item of v) url.searchParams.append(k, item);
     }
+    const res = await this.respond(target, url, method, body === undefined ? undefined : { type: "application/json", text: JSON.stringify(body) }, what, effect);
+    return this.json(target, res, what);
+  }
+
+  /** Sends, retries once after a 401, and turns any non-2xx answer into a typed error. Returns the successful response. */
+  private async respond(target: ResolvedMailbox, url: URL, method: Method, body: { readonly type: string; readonly text: string } | undefined, what: string, effect: Effect): Promise<Response> {
+    const account = target.mailbox.address;
     let res = await this.send(target, url, method, body);
     if (res.status === 401) {
       this.deps.tokens.invalidate(target);
@@ -232,19 +251,53 @@ export class GmailClient {
       const code = statusToCode(res.status);
       throw new GmailApiError(code, res.status, account, describe(code, res.status, account, what, await googleStatusEnum(res), effect));
     }
+    return res;
+  }
+
+  private async json(target: ResolvedMailbox, res: Response, what: string): Promise<unknown> {
     if (res.status === 204) return undefined;
     try {
       return await res.json();
     } catch {
-      throw new GmailApiError("gmail_malformed_response", res.status, account, `Gmail's response for ${account} while ${what} was not JSON. Nothing was returned.`);
+      throw new GmailApiError("gmail_malformed_response", res.status, target.mailbox.address, `Gmail's response for ${target.mailbox.address} while ${what} was not JSON. Nothing was returned.`);
     }
   }
 
-  private async send(target: ResolvedMailbox, url: URL, method: Method = "GET", body?: unknown): Promise<Response> {
+  private async send(target: ResolvedMailbox, url: URL, method: Method = "GET", body?: { readonly type: string; readonly text: string }): Promise<Response> {
     const token = await this.deps.tokens.tokenFor(target);
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, accept: "application/json" };
     if (body === undefined) return this.deps.fetch(url.toString(), { method, headers });
-    return this.deps.fetch(url.toString(), { method, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    return this.deps.fetch(url.toString(), { method, headers: { ...headers, "content-type": body.type }, body: body.text });
+  }
+
+  /**
+   * One attachment's bytes, as a stream decoded from Gmail's JSON as it arrives. `attachmentId` must come from a read
+   * of the same message made just now: Gmail issues new ids with every read. Nothing is buffered beyond one chunk.
+   */
+  async attachmentStream(target: ResolvedMailbox, messageId: string, attachmentId: string): Promise<ReadableStream<Uint8Array>> {
+    const account = target.mailbox.address;
+    assertGmailId("message", messageId, account);
+    if (!ATTACHMENT_ID.test(attachmentId)) throw new GmailApiError("gmail_bad_id", 0, account, `Gmail returned an attachment id for ${account} that this server will not put in a URL.`);
+    const what = `reading an attachment of message ${messageId}`;
+    const url = new URL(`${GMAIL_API_BASE}${encodeURIComponent(account)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+    const res = await this.respond(target, url, "GET", undefined, what, "read");
+    if (res.body === null) throw this.malformed(target, what);
+    return attachmentDataStream(res.body);
+  }
+
+  /**
+   * Creates (or, with `draftId`, replaces) a draft from a complete RFC 5322 message through Gmail's upload endpoint:
+   * a multipart/related body of JSON metadata and the message itself. Used when the message is too large for the JSON
+   * endpoint. The message must be ASCII (the MIME builder guarantees it).
+   */
+  private async uploadDraft(target: ResolvedMailbox, mime: string, threadId: string | undefined, draftId: string | undefined, what: string): Promise<unknown> {
+    const boundary = `mm_upload_${crypto.randomUUID().replace(/-/g, "")}`;
+    const metadata = { ...(draftId !== undefined ? { id: draftId } : {}), message: { ...(threadId !== undefined ? { threadId } : {}) } };
+    const text = [`--${boundary}`, "Content-Type: application/json; charset=UTF-8", "", JSON.stringify(metadata), `--${boundary}`, "Content-Type: message/rfc822", "", mime, `--${boundary}--`, ""].join("\r\n");
+    const url = new URL(`${GMAIL_UPLOAD_BASE}${encodeURIComponent(target.mailbox.address)}/drafts${draftId !== undefined ? `/${encodeURIComponent(draftId)}` : ""}`);
+    url.searchParams.set("uploadType", "multipart");
+    const res = await this.respond(target, url, draftId !== undefined ? "PUT" : "POST", { type: `multipart/related; boundary=${boundary}`, text }, what, "write");
+    return this.json(target, res, what);
   }
 
   async listThreads(target: ResolvedMailbox, p: ListThreadsParams): Promise<GmailThreadListPage> {
@@ -342,17 +395,25 @@ export class GmailClient {
     return out;
   }
 
-  async createDraft(target: ResolvedMailbox, raw: string, threadId?: string): Promise<GmailDraftRef> {
+  /** `mime` is the complete message (ASCII, CRLF line endings) from the MIME builder. */
+  async createDraft(target: ResolvedMailbox, mime: string, threadId?: string): Promise<GmailDraftRef> {
     if (threadId !== undefined) assertGmailId("thread", threadId, target.mailbox.address);
-    const out = await this.request(target, "POST", "drafts", {}, { message: { raw, ...(threadId !== undefined ? { threadId } : {}) } }, "creating a draft", "write");
-    return this.draftRef(target, out, "creating a draft");
+    const what = "creating a draft";
+    const out =
+      mime.length > UPLOAD_THRESHOLD_CHARS
+        ? await this.uploadDraft(target, mime, threadId, undefined, what)
+        : await this.request(target, "POST", "drafts", {}, { message: { raw: toRaw(mime), ...(threadId !== undefined ? { threadId } : {}) } }, what, "write");
+    return this.draftRef(target, out, what);
   }
 
-  async updateDraft(target: ResolvedMailbox, draftId: string, raw: string, threadId?: string): Promise<GmailDraftRef> {
+  async updateDraft(target: ResolvedMailbox, draftId: string, mime: string, threadId?: string): Promise<GmailDraftRef> {
     assertGmailId("draft", draftId, target.mailbox.address);
     if (threadId !== undefined) assertGmailId("thread", threadId, target.mailbox.address);
     const what = `updating draft ${draftId}`;
-    const out = await this.request(target, "PUT", `drafts/${encodeURIComponent(draftId)}`, {}, { id: draftId, message: { raw, ...(threadId !== undefined ? { threadId } : {}) } }, what, "write");
+    const out =
+      mime.length > UPLOAD_THRESHOLD_CHARS
+        ? await this.uploadDraft(target, mime, threadId, draftId, what)
+        : await this.request(target, "PUT", `drafts/${encodeURIComponent(draftId)}`, {}, { id: draftId, message: { raw: toRaw(mime), ...(threadId !== undefined ? { threadId } : {}) } }, what, "write");
     return this.draftRef(target, out, what);
   }
 

@@ -4,7 +4,7 @@
  * text is encoded (RFC 2047 for headers, base64 for bodies), and every size is bounded. Threading headers copied
  * from an existing message are untrusted and are kept only if they are well-formed message-id lists.
  */
-import { b64urlEncode, utf8 } from "../auth/encoding.js";
+import { b64urlEncode, randomToken, utf8 } from "../auth/encoding.js";
 import { parseAddressList, singleMailbox } from "./address.js";
 
 export const MAX_RECIPIENTS = 50;
@@ -13,7 +13,13 @@ export const MAX_BODY_TEXT_CHARS = 100_000;
 const MAX_DISPLAY_NAME_CHARS = 100;
 const MAX_REFERENCES = 50;
 
-export type MimeErrorCode = "invalid_address" | "header_injection" | "no_recipients" | "too_many_recipients" | "subject_too_long" | "body_too_large";
+/** Files per draft, and their bytes together. Bounded by the Worker's memory, well under Gmail's 25 MB. */
+export const MAX_ATTACHMENTS = 10;
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 10_000_000;
+/** UTF-8 bytes of a file name; keeps every header line far below the 998-character limit once encoded. */
+export const MAX_FILENAME_BYTES = 120;
+
+export type MimeErrorCode = "invalid_address" | "header_injection" | "no_recipients" | "too_many_recipients" | "subject_too_long" | "body_too_large" | "too_many_attachments" | "attachments_too_large" | "attachment_invalid";
 
 export class MimeError extends Error {
   constructor(
@@ -90,6 +96,80 @@ export function replySubject(original: string | undefined): string {
   return /^re:/i.test(flat) ? flat : `Re: ${flat}`;
 }
 
+/** One file to attach. `filename` and `mimeType` must already be safe (see safeFilename and safeMimeType). */
+export interface MimeAttachment {
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly bytes: Uint8Array;
+  /** Set for text the server encoded itself, so the part says which charset it is in. */
+  readonly charset?: "UTF-8";
+}
+
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/**
+ * A file name that is safe in a header and on a disk: no control or invisible characters (a right-to-left override
+ * can make `invoice_fdp.exe` read as `invoice_exe.pdf`), no path separators or shell-hostile punctuation, no leading
+ * dots, bounded in length with the extension kept. Never empty.
+ */
+export function safeFilename(name: string, fallback = "attachment"): string {
+  let s = name.replace(LONE_SURROGATE, "").normalize("NFC").replace(INVISIBLE, "").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim().replace(/^\.+/, "").trim();
+  if (s === "") s = fallback;
+  if (utf8(s).length <= MAX_FILENAME_BYTES) return s;
+  const dot = s.lastIndexOf(".");
+  const ext = dot > 0 && s.length - dot <= 12 ? s.slice(dot) : "";
+  let stem = ext === "" ? s : s.slice(0, dot);
+  const chars = [...stem];
+  while (chars.length > 1 && utf8(chars.join("") + ext).length > MAX_FILENAME_BYTES) chars.pop();
+  stem = chars.join("").trim();
+  return (stem === "" ? fallback : stem) + ext;
+}
+
+const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,60}$/;
+
+/** The declared type of a copied attachment is untrusted: anything that is not a plain `type/subtype` becomes octet-stream. */
+export function safeMimeType(mimeType: string | undefined): string {
+  const m = (mimeType ?? "").trim().toLowerCase();
+  return MIME_TYPE.test(m) && !m.startsWith("multipart/") && !m.startsWith("message/") ? m : "application/octet-stream";
+}
+
+function base64ByteLines(bytes: Uint8Array): string {
+  // 57 bytes become one 76-character line; 570 lines at a time keeps every intermediate string small.
+  const lines: string[] = [];
+  const step = 57 * 570;
+  for (let i = 0; i < bytes.length; i += step) {
+    const chunk = bytes.subarray(i, i + step);
+    let bin = "";
+    for (let j = 0; j < chunk.length; j += 0x8000) bin += String.fromCharCode(...chunk.subarray(j, j + 0x8000));
+    const b64 = btoa(bin);
+    for (let k = 0; k < b64.length; k += 76) lines.push(b64.slice(k, k + 76));
+  }
+  return lines.join("\r\n");
+}
+
+/** `; name=…` / `; filename=…` for a file name: quoted when ASCII, RFC 2231 (`filename*=UTF-8''…`) otherwise. */
+function filenameParam(param: "name" | "filename", filename: string): string {
+  if (PRINTABLE_ASCII.test(filename)) return `${param}="${filename.replace(/(["\\])/g, "\\$1")}"`;
+  const pct = encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${param}*=UTF-8''${pct}`;
+}
+
+function attachmentPart(a: MimeAttachment): string[] {
+  if (a.filename !== safeFilename(a.filename)) throw new MimeError("attachment_invalid", "An attachment's file name contains characters that are not allowed.");
+  if (a.mimeType !== safeMimeType(a.mimeType)) throw new MimeError("attachment_invalid", "An attachment's type is not a plain type/subtype.");
+  return [
+    `Content-Type: ${a.mimeType}${a.charset !== undefined ? `; charset=${a.charset}` : ""};`,
+    ` ${filenameParam("name", a.filename)}`,
+    "Content-Disposition: attachment;",
+    ` ${filenameParam("filename", a.filename)}`,
+    "Content-Transfer-Encoding: base64",
+    "",
+    base64ByteLines(a.bytes),
+  ];
+}
+
 export interface MimeInput {
   readonly from: { readonly address: string; readonly displayName?: string };
   readonly to: readonly string[];
@@ -99,6 +179,7 @@ export interface MimeInput {
   readonly text: string;
   readonly inReplyTo?: string;
   readonly references?: string;
+  readonly attachments?: readonly MimeAttachment[];
 }
 
 /** `Name: a, b, c` folded with CRLF + space so no line exceeds 78 characters (each item is short and unbreakable). */
@@ -133,6 +214,10 @@ export function buildMime(i: MimeInput): string {
   if (i.text.length > MAX_BODY_TEXT_CHARS) throw new MimeError("body_too_large", `body_text is longer than ${MAX_BODY_TEXT_CHARS} characters.`);
   if (i.inReplyTo !== undefined) assertHeaderSafe("in-reply-to", i.inReplyTo);
   if (i.references !== undefined) assertHeaderSafe("references", i.references);
+  const attachments = i.attachments ?? [];
+  if (attachments.length > MAX_ATTACHMENTS) throw new MimeError("too_many_attachments", `At most ${MAX_ATTACHMENTS} attachments per draft (got ${attachments.length}).`);
+  const attachedBytes = attachments.reduce((n, a) => n + a.bytes.length, 0);
+  if (attachedBytes > MAX_ATTACHMENTS_TOTAL_BYTES) throw new MimeError("attachments_too_large", `The attachments are ${attachedBytes} bytes together; at most ${MAX_ATTACHMENTS_TOTAL_BYTES} bytes per draft. Nothing was created or changed.`);
 
   const headers: string[] = [`From: ${formatMailbox(i.from.address, i.from.displayName)}`, foldList("To", i.to, ",")];
   if ((i.cc ?? []).length > 0) headers.push(foldList("Cc", i.cc ?? [], ","));
@@ -144,9 +229,17 @@ export function buildMime(i: MimeInput): string {
   if (references !== undefined) headers.push(foldList("References", references.split(" "), ""));
   headers.push("MIME-Version: 1.0");
 
-  // One plain-text part and nothing else: what the user approves is exactly what every recipient's client shows.
+  // One plain-text body and nothing else to read: what the user approves is exactly what every recipient's client shows.
   const textPart = ["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(i.text)];
-  return [...headers, ...textPart, ""].join("\r\n");
+  if (attachments.length === 0) return [...headers, ...textPart, ""].join("\r\n");
+
+  // With files: multipart/mixed, the same text body first, then each file. The boundary is random and contains "=_",
+  // which base64 never does, so no part can end early.
+  const boundary = `=_mm_${randomToken(18)}`;
+  const lines = [...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, "", `--${boundary}`, ...textPart];
+  for (const a of attachments) lines.push(`--${boundary}`, ...attachmentPart(a));
+  lines.push(`--${boundary}--`, "");
+  return lines.join("\r\n");
 }
 
 /** Gmail's `raw` field: the whole message, base64url without padding. */

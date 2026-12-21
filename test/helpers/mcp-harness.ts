@@ -8,6 +8,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { Audit, type AuditRecord, type AuditSink } from "../../src/audit.js";
 import { loadConfig, type AppConfig } from "../../src/config.js";
+import { MemoryDownloadLinks, serveDownload } from "../../src/download.js";
 import { GmailClient } from "../../src/gmail/client.js";
 import { DelegationTokenSource } from "../../src/gmail/delegation.js";
 import { MemorySendLedger, type SendLedger } from "../../src/gmail/ledger.js";
@@ -36,12 +37,14 @@ export interface Harness {
   readonly written: AuditRecord[];
   readonly client: Client;
   call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+  /** Opens a download link the way a browser would (the real route handler, over the same fake Gmail). */
+  download(url: string, init?: { readonly method?: string; readonly allowedPrincipals?: ReadonlySet<string> }): Promise<Response>;
   close(): Promise<void>;
 }
 
-export async function harness(opts: { readonly ledger?: SendLedger; readonly mailboxes?: Record<string, FakeMailboxData>; readonly limits?: Partial<Limits> } = {}): Promise<Harness> {
+export async function harness(opts: { readonly ledger?: SendLedger; readonly mailboxes?: Record<string, FakeMailboxData>; readonly limits?: Partial<Limits>; readonly now?: () => number; readonly links?: boolean } = {}): Promise<Harness> {
   const { cfg, studioSa, labsSa } = await setup();
-  const clock = () => NOW;
+  const clock = opts.now ?? (() => NOW);
   const google = new FakeGoogle(
     [
       { sa: studioSa, mailboxes: [STUDIO_ADA, STUDIO_HELLO] },
@@ -53,9 +56,13 @@ export async function harness(opts: { readonly ledger?: SendLedger; readonly mai
   const tokens = new DelegationTokenSource({ secrets: { SA_EXAMPLE_STUDIO: studioSa.json, SA_EXAMPLE_LABS: labsSa.json }, fetch, now: clock });
   const written: AuditRecord[] = [];
   const sink: AuditSink = { write: async (r) => { written.push(r); } };
+  const gmail = new GmailClient({ fetch, tokens });
+  const audit = new Audit(sink, () => new Date(clock()));
+  const links = new MemoryDownloadLinks(clock);
   const server = buildMcpServer(cfg, { principal: STUDIO_ADA, clientId: "client-1" }, {
-    gmail: new GmailClient({ fetch, tokens }),
-    audit: new Audit(sink, () => new Date(NOW)),
+    gmail,
+    audit,
+    ...(opts.links === false ? {} : { links }),
     now: clock,
     ledger: opts.ledger ?? new MemorySendLedger(clock),
     rateLimiter: new MemoryRateLimiter(clock),
@@ -70,6 +77,7 @@ export async function harness(opts: { readonly ledger?: SendLedger; readonly mai
     written,
     client,
     call: (name, args) => client.callTool({ name, arguments: args }) as Promise<CallToolResult>,
+    download: (url, init = {}) => serveDownload(new Request(url, { method: init.method ?? "GET" }), { links, registry: cfg.registry, allowedPrincipals: init.allowedPrincipals ?? cfg.allowedPrincipals, gmail, audit, now: clock }),
     close: async () => {
       await client.close();
       await server.close();

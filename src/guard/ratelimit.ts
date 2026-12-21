@@ -27,9 +27,11 @@ export interface Limits {
   readonly sendsPerDay: number;
   /** modify_labels + trash_thread + untrash_thread per principal per hour. */
   readonly organisePerHour: number;
+  /** get_attachment + get_attachment_link per principal per hour. */
+  readonly attachmentsPerHour: number;
 }
 
-export const DEFAULT_LIMITS: Limits = { mcpPerMinute: 120, draftsPerHour: 120, sendsPerHour: 20, sendsPerDay: 100, organisePerHour: 300 };
+export const DEFAULT_LIMITS: Limits = { mcpPerMinute: 120, draftsPerHour: 120, sendsPerHour: 20, sendsPerDay: 100, organisePerHour: 300, attachmentsPerHour: 120 };
 
 /** Parses an optional override such as MCP_RATE_LIMIT_PER_MINUTE; out-of-range or junk values fall back to the default. */
 export function parseLimit(raw: string | undefined, fallback: number, min: number, max: number): number {

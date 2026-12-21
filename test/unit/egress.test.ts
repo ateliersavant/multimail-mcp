@@ -23,6 +23,10 @@ describe("egress allowlist", () => {
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/modify"],
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/threads/18c2f/trash"],
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/threads/18c2f/untrash"],
+      // Attachments: one attachment of one message, and draft uploads (drafts with files are too large for JSON).
+      ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/attachments/ANGjdJ8_x-Y"],
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts?uploadType=multipart"],
+      ["PUT", "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/r-123?uploadType=multipart"],
     ];
     for (const [m, u] of allowed) expect(() => assertEgressAllowed(new URL(u), GOOGLE_EGRESS, m), `${m} ${u}`).not.toThrow();
   });
@@ -39,7 +43,18 @@ describe("egress allowlist", () => {
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/import"],
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs"],
       ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/labels"],
-      ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/attachments/a1"],
+      // Uploads exist for drafts only: nothing can be sent, imported or inserted through the upload endpoint.
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send"],
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages"],
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/import"],
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send"],
+      ["POST", "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/r-123"],
+      ["DELETE", "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/r-123"],
+      // Attachments are read, one at a time, from a named message; nothing else under that path.
+      ["POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/attachments/a1"],
+      ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/attachments"],
+      ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages/18c2f/attachments/a%2Fb"],
+      ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-1/attachments/a1"],
       ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/a%2Fb"], // an escaped slash is not one segment
       ["GET", "https://gmail.googleapis.com/gmail/v1/users/me/threads/"],
       ["GET", "https://oauth2.googleapis.com/token"], // right path, wrong method

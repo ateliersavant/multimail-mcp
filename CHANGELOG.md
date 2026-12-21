@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Attachments. `get_attachment` reads one attachment of a message: text formats and Word, Excel and PowerPoint files as bounded text, images and PDFs up to 5 MB as files. `get_attachment_link` gives the user a one-time, five-minute link that streams the file from Gmail; nothing is stored. `create_draft` and `update_draft` accept up to 10 attachments (10 MB): copies of attachments from a message in the same mailbox, or text files the model writes. `send_draft` takes `attachment_count` and refuses unless it matches the files on the draft. Attachment listings gain `partId`. Egress gains three calls: one attachment of one message, and draft create and update through the upload endpoint. One new route, `/download/<token>`, reachable without a bearer token. Not yet deployed or exercised against a real mailbox.
 - Fix: Gmail draft ids of the form `s:` followed by digits are accepted. `list_drafts` failed for a whole mailbox holding such a draft, and the draft could not be read, sent or deleted. Thread and message ids stay strictly checked.
 - CAPABILITIES.md regraded from the live audit log.
 - Organising tools: `modify_labels` (labels, archive, read and unread, star on one thread or message; labels resolved against the mailbox's own list; Trash, Spam and Gmail-managed labels refused), `trash_thread` and `untrash_thread`. Every change is read back and reported as confirmed or not; 300 changes per hour per principal; nothing is deleted permanently. Egress gains exactly the four calls these need.

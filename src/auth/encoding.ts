@@ -30,3 +30,12 @@ export async function sha256b64url(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", utf8(text));
   return b64urlEncode(new Uint8Array(digest));
 }
+
+/** Standard base64 (with padding) of bytes of any length. */
+export function base64Encode(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  // A multiple of 3, so every chunk but the last encodes without padding and the pieces concatenate cleanly.
+  const step = 3 * 0x2000;
+  for (let i = 0; i < bytes.length; i += step) parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + step))));
+  return parts.join("");
+}

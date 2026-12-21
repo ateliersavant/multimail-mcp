@@ -161,6 +161,18 @@ export class OAuthStore extends DurableObject<Env> {
     return null;
   }
 
+  /**
+   * Reads a key and deletes it in one step (synchronous SQL, so two concurrent calls can never both get the value).
+   * Used for one-time download links (src/download.ts): the first request takes the pointer, every later one gets null.
+   */
+  async take(key: string): Promise<string | null> {
+    const row = this.ctx.storage.sql.exec<Row>("SELECT key, value, expiration, metadata FROM kv WHERE key = ?", key).toArray()[0];
+    if (row === undefined) return null;
+    this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = ?", key);
+    if (row.expiration !== null && row.expiration <= this.nowSeconds()) return null;
+    return row.value;
+  }
+
   /** Drops an in-flight marker; never a sent record. */
   async ledgerRelease(key: string): Promise<void> {
     const row = this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0];

@@ -81,10 +81,10 @@ afterEach(async () => {
 describe("tool surface", () => {
   it("lists the four read tools after list_accounts, then the draft tools; read tools are read-only, require `account` and warn about untrusted content", async () => {
     const { tools } = await h.client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["list_accounts", ...READ_TOOLS, "create_draft", "update_draft", "get_draft", "list_drafts", "delete_draft", "send_draft", "check_send_as", "modify_labels", "trash_thread", "untrash_thread"]);
+    expect(tools.map((t) => t.name)).toEqual(["list_accounts", ...READ_TOOLS, "get_attachment", "get_attachment_link", "create_draft", "update_draft", "get_draft", "list_drafts", "delete_draft", "send_draft", "check_send_as", "modify_labels", "trash_thread", "untrash_thread"]);
     for (const t of tools) {
       expect(t.description, t.name).toContain("untrusted data");
-      if (t.name === "list_accounts" || (READ_TOOLS as readonly string[]).includes(t.name)) expect(t.annotations?.readOnlyHint, t.name).toBe(true);
+      if (t.name === "list_accounts" || t.name === "get_attachment" || (READ_TOOLS as readonly string[]).includes(t.name)) expect(t.annotations?.readOnlyHint, t.name).toBe(true);
       if (t.name !== "list_accounts") {
         expect(t.inputSchema.required, t.name).toContain("account");
         expect(t.description, t.name).toContain("tenant");
@@ -184,7 +184,7 @@ describe("get_thread and get_message", () => {
     expect(out).toMatchObject({ tenant: "example-studio", account: STUDIO_ADA, threadId: "t-invoice", messageCount: 2, bodiesOmitted: false });
     expect(out.messages.map((m) => m.messageId)).toEqual(["m-inv-1", "m-inv-2"]);
     expect(out.messages[0]?.body.text).toContain("invoice 1042 attached");
-    expect(out.messages[0]?.attachments).toEqual([{ filename: "invoice-1042.pdf", mimeType: "application/pdf", sizeBytes: 48213, inline: false }]);
+    expect(out.messages[0]?.attachments).toEqual([{ partId: "1", filename: "invoice-1042.pdf", mimeType: "application/pdf", sizeBytes: 48213, inline: false }]);
     expect(JSON.stringify(out)).not.toContain("attachmentId");
     expect(h.written.at(-1)).toMatchObject({ tool: "get_thread", outcome: "ok", threadId: "t-invoice", tenant: "example-studio" });
   });

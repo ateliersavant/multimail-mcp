@@ -1,6 +1,7 @@
 import { createMcpHandler, type AuthInfo, type McpHttpHandler } from "@modelcontextprotocol/server";
 import type { OAuthResourceAuth } from "@cloudflare/workers-oauth-provider";
 import { auditFor } from "../audit.js";
+import { DurableDownloadLinks, serveDownload } from "../download.js";
 import { isAllowedPrincipal } from "../auth/principals.js";
 import { getConfig, type ConfigEnv } from "../config.js";
 import { GmailClient } from "../gmail/client.js";
@@ -30,7 +31,7 @@ const handlers = new WeakMap<object, McpHttpHandler>();
 const depsCache = new WeakMap<object, McpServerDeps & { readonly limits: Limits }>();
 
 /** What the Worker actually passes here: config strings plus the store-backed OAUTH_KV, the store and the audit database. */
-type McpEnv = ConfigEnv & {
+export type McpEnv = ConfigEnv & {
   readonly OAUTH_KV?: KVNamespace;
   readonly OAUTH_STORE?: DurableObjectNamespace<OAuthStore>;
   readonly AUDIT_DB?: D1Database;
@@ -39,7 +40,7 @@ type McpEnv = ConfigEnv & {
 };
 
 /** Per isolate per env: the delegation token cache lives here, so tokens are reused across requests and die with the isolate. */
-function depsFor(env: McpEnv): McpServerDeps & { readonly limits: Limits } {
+export function depsFor(env: McpEnv): McpServerDeps & { readonly limits: Limits } {
   const hit = depsCache.get(env);
   if (hit !== undefined) return hit;
   const tokens = new DelegationTokenSource({ secrets: env as Readonly<Record<string, unknown>>, fetch: egressFetch });
@@ -50,7 +51,7 @@ function depsFor(env: McpEnv): McpServerDeps & { readonly limits: Limits } {
     gmail: new GmailClient({ fetch: egressFetch, tokens }),
     audit: auditFor(env),
     limits,
-    ...(env.OAUTH_STORE !== undefined ? { ledger: new DurableSendLedger(env.OAUTH_STORE), rateLimiter: new DurableRateLimiter(env.OAUTH_STORE) } : {}),
+    ...(env.OAUTH_STORE !== undefined ? { ledger: new DurableSendLedger(env.OAUTH_STORE), rateLimiter: new DurableRateLimiter(env.OAUTH_STORE), links: new DurableDownloadLinks(env.OAUTH_STORE) } : {}),
   };
   depsCache.set(env, deps);
   return deps;
@@ -107,4 +108,15 @@ export async function handleMcp(request: Request, env: McpEnv, ctx: ResourceCont
     ...(auth.expiresAt !== undefined ? { expiresAt: auth.expiresAt } : {}),
   };
   return handlerFor(env).fetch(request, { authInfo });
+}
+
+/**
+ * `/download/<token>`: reached WITHOUT a bearer token. The one-time link is the credential; see src/download.ts for
+ * what it does and does not allow.
+ */
+export async function handleDownload(request: Request, env: McpEnv): Promise<Response> {
+  const cfg = getConfig(env);
+  const deps = depsFor(env);
+  if (deps.links === undefined) return new Response("Service misconfigured; see Worker logs.", { status: 503, headers: { "cache-control": "no-store" } });
+  return serveDownload(request, { links: deps.links, registry: cfg.registry, allowedPrincipals: cfg.allowedPrincipals, gmail: deps.gmail, audit: deps.audit, ...(deps.rateLimiter !== undefined ? { rateLimiter: deps.rateLimiter } : {}) });
 }

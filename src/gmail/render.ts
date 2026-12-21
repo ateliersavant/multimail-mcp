@@ -21,6 +21,8 @@ export const MAX_HTML_INPUT_CHARS = 1_000_000;
 export const MAX_BODY_DATA_CHARS = 4_000_000;
 
 export interface RenderedAttachment {
+  /** Where the part sits in the message (Gmail's partId, stable for a message). get_attachment takes it. */
+  readonly partId: string;
   readonly filename: string;
   readonly mimeType: string;
   readonly sizeBytes: number;
@@ -183,14 +185,25 @@ interface Collected {
   cut: boolean;
 }
 
+/** The one rule for "this part is a file, not body text". Shared with the attachment tools so both agree. */
+export function isAttachmentPart(part: GmailPart): boolean {
+  const disposition = (headerMap(part.headers).get("content-disposition") ?? "").toLowerCase();
+  return (part.filename ?? "") !== "" || part.body?.attachmentId !== undefined || disposition.startsWith("attachment");
+}
+
+/** A part's charset parameter, if it declares one. */
+export function partCharset(part: GmailPart): string | undefined {
+  return charsetOf(headerMap(part.headers).get("content-type"));
+}
+
 function collect(part: GmailPart, out: Collected): void {
   const mime = (part.mimeType ?? "application/octet-stream").toLowerCase();
   const headers = headerMap(part.headers);
   const filename = part.filename ?? "";
   const disposition = (headers.get("content-disposition") ?? "").toLowerCase();
-  const isAttachment = filename !== "" || part.body?.attachmentId !== undefined || disposition.startsWith("attachment");
+  const isAttachment = isAttachmentPart(part);
   if (isAttachment) {
-    out.attachments.push({ filename, mimeType: mime, sizeBytes: part.body?.size ?? 0, inline: disposition.startsWith("inline") });
+    out.attachments.push({ partId: part.partId ?? "", filename, mimeType: mime, sizeBytes: part.body?.size ?? 0, inline: disposition.startsWith("inline") });
     return;
   }
   if (mime.startsWith("multipart/")) {
@@ -206,7 +219,7 @@ function collect(part: GmailPart, out: Collected): void {
   const charset = charsetOf(headers.get("content-type"));
   if (mime === "text/plain") out.plain.push(decodeBodyData(data, charset));
   else if (mime === "text/html") out.html.push(decodeBodyData(data, charset));
-  else out.attachments.push({ filename, mimeType: mime, sizeBytes: part.body?.size ?? 0, inline: true });
+  else out.attachments.push({ partId: part.partId ?? "", filename, mimeType: mime, sizeBytes: part.body?.size ?? 0, inline: true });
 }
 
 export function renderBody(payload: GmailPart | undefined, maxChars: number): { readonly body: RenderedBody; readonly attachments: readonly RenderedAttachment[] } {

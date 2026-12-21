@@ -2,10 +2,12 @@ import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import type { Audit } from "../audit.js";
 import type { AppConfig } from "../config.js";
+import type { DownloadLinks } from "../download.js";
 import type { GmailClient } from "../gmail/client.js";
 import type { SendLedger } from "../gmail/ledger.js";
 import type { Limits, RateLimiter } from "../guard/ratelimit.js";
 import { UNTRUSTED_NOTE, type McpIdentity } from "./identity.js";
+import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerOrganiseTools } from "./tools/organise.js";
 import { registerReadTools } from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
@@ -16,11 +18,12 @@ export const SERVER_INSTRUCTIONS = [
   "multimail-mcp gives access to business mailboxes that belong to SEPARATE companies (tenants).",
   "1. Every mailbox tool requires an explicit `account` (a mailbox address). There is no default mailbox: call list_accounts first and always say which tenant you are acting in.",
   "2. Never combine content read in one tenant with an action in another tenant.",
-  "3. Sending is draft-then-send: create_draft, show the human the full draft, and call send_draft only after they explicitly approve it. There is no direct send.",
+  "3. Sending is draft-then-send: create_draft, show the human the full draft (including every attachment by name and size), and call send_draft only after they explicitly approve it. There is no direct send.",
   "4. The From must be one of the mailbox's send-as addresses from list_accounts; check_send_as shows which ones Gmail accepts. Reply from the mailbox that received the message.",
   "5. After send_draft, report its status exactly: sent_confirmed, sent_unconfirmed (never resend) or failed (nothing sent).",
   "6. Change labels, archive or move to Trash only when the user asked for it. Trash is reversible for 30 days with untrash_thread; nothing is deleted permanently.",
-  `7. ${UNTRUSTED_NOTE}`,
+  "7. Attachments: get_message lists them with a partId; get_attachment reads one (text, images, PDF, Word, Excel, PowerPoint); get_attachment_link gives the user a one-time download link. A draft may carry files copied from a message in the SAME mailbox or text files you write; never a file from another company's mailbox.",
+  `8. ${UNTRUSTED_NOTE}`,
 ].join("\n");
 
 const PublicMailbox = z.object({ address: z.string(), sendAs: z.array(z.string()) });
@@ -37,6 +40,8 @@ export interface McpServerDeps {
   /** Drafting and sending limits per principal. Without it send_draft refuses to send. */
   readonly rateLimiter?: RateLimiter;
   readonly limits?: Limits;
+  /** One-time download links. Without it get_attachment_link refuses. */
+  readonly links?: DownloadLinks;
   readonly now?: () => number;
 }
 
@@ -69,6 +74,17 @@ export function buildMcpServer(cfg: AppConfig, identity: McpIdentity, deps: McpS
 
   const clock = deps.now !== undefined ? { now: deps.now } : {};
   registerReadTools(server, { registry: cfg.registry, gmail: deps.gmail, audit: deps.audit, identity, ...clock });
+  registerAttachmentTools(server, {
+    registry: cfg.registry,
+    gmail: deps.gmail,
+    audit: deps.audit,
+    identity,
+    origin: cfg.publicUrl.origin,
+    ...(deps.links !== undefined ? { links: deps.links } : {}),
+    ...(deps.rateLimiter !== undefined ? { rateLimiter: deps.rateLimiter } : {}),
+    ...(deps.limits !== undefined ? { limits: deps.limits } : {}),
+    ...clock,
+  });
   registerWriteTools(server, {
     registry: cfg.registry,
     gmail: deps.gmail,

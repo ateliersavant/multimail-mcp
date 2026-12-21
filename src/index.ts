@@ -2,7 +2,8 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { AUDIT_RETENTION_DAYS, auditFor, purgeAudit } from "./audit.js";
 import { requireBindings } from "./bindings.js";
 import { ConfigError, getConfig } from "./config.js";
-import { handleMcp, type ResourceContext } from "./mcp/handler.js";
+import { DOWNLOAD_PATH_PREFIX } from "./download.js";
+import { handleDownload, handleMcp, type ResourceContext } from "./mcp/handler.js";
 import { GOOGLE_EGRESS, createEgressFetch } from "./net/egress.js";
 import { DurableRateLimiter } from "./guard/ratelimit.js";
 import { screenClientIds } from "./oauth/client-policy.js";
@@ -36,6 +37,8 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     try {
       requireBindings(env);
+      // One-time attachment links: no bearer token (the link is the credential), so they never reach the OAuth host.
+      if (new URL(request.url).pathname.startsWith(DOWNLOAD_PATH_PREFIX)) return await handleDownload(request, withConsistentStore(env));
       const refused = await screen(request, env);
       if (refused !== undefined) return refused;
       const storeEnv = withConsistentStore(env);

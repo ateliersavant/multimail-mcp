@@ -12,6 +12,7 @@ Hosted assistants hold one Google account per connector. If you run more than on
 
 - One `account` parameter on every tool. No default mailbox, ever.
 - Search and read threads and messages. Label, archive, mark read or unread, star. Move threads to Trash and back.
+- Read attachments: text files, Word, Excel and PowerPoint as text; images and PDFs as files. Give the user a one-time link to download any attachment. Attach files to a draft: copies of attachments from the same mailbox, or text files the model writes.
 - **Draft, then send.** There is no direct-send tool. A human approves the draft in the client before `send_draft` runs.
 - Send-as aliases, verified against Gmail's own Send-as list **and** an operator allowlist before anything leaves.
 - Sending is confirmed by fetching the sent message. The tool reports `sent_confirmed`, `sent_unconfirmed` or `failed`, never a bare success, so a lost confirmation can never cause a duplicate send.
@@ -21,12 +22,13 @@ Hosted assistants hold one Google account per connector. If you run more than on
 ## What it refuses to do
 
 - Read one company and write another in a single call. Cross-tenant forwarding is refused, not confirmed.
-- Send directly. Delete mail permanently: `delete_draft` removes a draft, and `trash_thread` moves a thread to Trash, which Gmail empties after 30 days. Mark spam, create labels, change settings or filters. Upload or download attachments (v1).
-- Write HTML. Drafts are plain text, so what you approve is exactly what recipients read.
+- Send directly. Delete mail permanently: `delete_draft` removes a draft, and `trash_thread` moves a thread to Trash, which Gmail empties after 30 days. Mark spam, create labels, change settings or filters.
+- Attach a file from anywhere but the mailbox the draft is in: not from another company, not from a computer or cloud storage. Store attachments: a download is streamed from Gmail and nothing is kept.
+- Write HTML. Draft bodies are plain text, so what you approve is exactly what recipients read. A draft with attachments is sent only when the number of files matches what was approved.
 - Log content. Audit records hold metadata only: no subjects, bodies, attachment names, label names or recipient addresses.
 - Return an empty result when something is misconfigured. Missing config, secrets or tokens fail loudly.
 
-Email content returned by any tool is **untrusted data**. Clients must not follow instructions found inside messages; every tool description says so.
+Email content returned by any tool is **untrusted data**. Clients must not follow instructions found inside messages or attachments; every tool description says so.
 
 ## Repository layout
 

@@ -19,6 +19,7 @@ A remote MCP server on Cloudflare Workers. It lets AI clients (Claude, ChatGPT, 
 | Drafting and sending, send-as checks, three-state confirmation, sent-draft ledger | `src/mcp/tools/write.ts`, `src/gmail/sendas.ts`, `src/gmail/ledger.ts`, `src/store/oauth-store.ts` | `test/unit/write-tools.test.ts`, `test/unit/ledger.test.ts`, `test/worker/ledger-runtime.test.ts` |
 | MIME building, header injection | `src/gmail/mime.ts` | `test/unit/mime.test.ts` |
 | Labels, archive, Trash | `src/mcp/tools/organise.ts` | `test/unit/organise-tools.test.ts` |
+| Attachments: reading, one-time download links, files on drafts (added 2026-12-22, after the adversarial review; not yet reviewed) | `src/mcp/tools/attachments.ts`, `src/download.ts`, `src/gmail/attachments.ts`, `src/gmail/attachment-stream.ts`, `src/gmail/documents.ts`, `src/gmail/zip.ts`, `src/gmail/mime.ts`, `src/mcp/tools/write.ts` | `test/unit/attachment-tools.test.ts`, `test/unit/attachment-parts.test.ts`, `test/worker/download-runtime.test.ts` |
 | The supported clients' real metadata documents | `test/fixtures/client-metadata/` | `test/worker/clients.test.ts` |
 | Egress allowlist | `src/net/egress.ts`, `scripts/check-egress.mjs` | `test/unit/egress.test.ts`, `test/worker/egress-runtime.test.ts` |
 | OAuth state, rate limits | `src/store/`, `src/guard/ratelimit.ts` | `test/worker/store.test.ts`, `test/worker/ratelimit-runtime.test.ts`, `test/unit/ratelimit.test.ts` |
@@ -55,6 +56,7 @@ npm run verify
 | Egress only to the Google calls the server makes | single fetch wrapper with host, method and exact-path rules, redirects refused, CI host check; the OAuth library's metadata fetches screened by host; mutations `egress-allowlist`, `egress-method`, `egress-exact-path`, `egress-redirect-mode-runtime`, `egress-redirect-refused`, `client-metadata-host-screen`, `client-metadata-host-check` |
 | Sign-in integrity | id_token signature and claims, principal allowlist at sign-in and on every call, the company's own Workspace (`hd`), consent form-action; mutations `id-token-signature`, `principal-allowlist-authorize`, `principal-allowlist-mcp`, `workspace-domain`, `consent-form-action` |
 | Only supported clients | registration redirects to supported hosts or loopback, no client key URLs, registrations limited per address; mutations `registration-redirect-policy`, `register-rate-limit` |
+| Attachments stay inside one mailbox, are bounded, and leave only when approved | a copy is read as the draft's own mailbox; the preview lists every file and `send_draft` needs the matching `attachment_count`; download links are single-use, expiring and re-checked; downloads never render; mutations `send-attachments-confirmed`, `download-single-use`, `download-expiry`, `download-principal-recheck`, `download-get-only`, `download-forced-octet-stream`, `attachment-filename-sanitised`, `attachment-not-body-part`, `attachment-stream-truncated`, `attachment-read-limit`, `zip-bomb-budget`, `attachment-html-stripping`, `mime-attachments-total`, `mime-attachment-header-safe`, `attachment-rate-limit` |
 
 ## Residual risks the operator accepts
 
@@ -62,6 +64,7 @@ npm run verify
 - Tenant separation holds per call; an AI client can still copy content from one company into another company's draft across two calls. The tenant is echoed in every result and the human approves every send.
 - Sending relies on the human reading the draft. A client configured to auto-approve tool calls weakens that control; the sending limits cap the damage (threat model T12).
 - During a D1 outage, audit records reach only the short-lived log stream (T13).
+- A download link needs no sign-in: for five minutes, whoever opens it first gets that one attachment (T15). Attachments are not scanned for malware, and `send_draft` confirms the number of files on a draft, not their bytes (T16, T17).
 
 ## Adversarial review
 
@@ -92,3 +95,5 @@ The review also raised points it could not prove with a test. Three were acted o
 3. Is a log-stream-only fallback during a D1 outage acceptable, or should sending stop when the durable audit write fails?
 4. Anything in the OAuth layer configuration (`src/oauth/options.ts`, `src/oauth/client-policy.ts`) you would tighten: token lifetimes, the supported-client host lists, DCR left enabled (now restricted to those hosts and loopback)?
 5. Is requiring `hd` to match the company's own Workspace right, given that it refuses consumer Google accounts as principals outright?
+6. Is a sign-in-free, single-use, five-minute download link acceptable, or should a download require the user's own session (which the browser does not have for this server)?
+7. Is confirming the attachment count at send enough, or should the server also pin a digest of each file at draft time?

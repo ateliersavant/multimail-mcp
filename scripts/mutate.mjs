@@ -428,6 +428,127 @@ const MUTATIONS = [
     replace: 'if (false) throw new OrganiseRefusal("rate_limited",',
     projects: ["unit"],
   },
+  // Attachments: reading, one-time download links, files on drafts.
+  {
+    // A draft must not leave with a file the user was never shown (added in Gmail, or by an earlier call).
+    id: "send-attachments-confirmed",
+    file: "src/mcp/tools/write.ts",
+    find: "if (files.length !== approvedAttachments) {",
+    replace: "if (false) {",
+    projects: ["unit"],
+  },
+  {
+    // A download link works once: taking it removes it.
+    id: "download-single-use",
+    file: "src/store/oauth-store.ts",
+    find: 'this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = ?", key);\n    if (row.expiration !== null && row.expiration <= this.nowSeconds()) return null;\n    return row.value;',
+    replace: "return row.value;",
+    projects: ["worker"],
+  },
+  {
+    // An expired download link reads as absent.
+    id: "download-expiry",
+    file: "src/store/oauth-store.ts",
+    find: "if (row.expiration !== null && row.expiration <= this.nowSeconds()) return null;\n    return row.value;",
+    replace: "return row.value;",
+    projects: ["worker"],
+  },
+  {
+    // The person a link was made for must still be allowed when it is opened.
+    id: "download-principal-recheck",
+    file: "src/download.ts",
+    find: "if (!isAllowedPrincipal(deps.allowedPrincipals, pointer.principal)) return miss(",
+    replace: "if (false) return miss(",
+    projects: ["unit", "worker"],
+  },
+  {
+    // Only GET takes a link: a HEAD probe (link preview, scanner) must not use it up or fetch the file.
+    id: "download-get-only",
+    file: "src/download.ts",
+    find: 'if (request.method !== "GET") return plain(405,',
+    replace: "if (false) return plain(405,",
+    projects: ["unit", "worker"],
+  },
+  {
+    // Downloads are always saved, never rendered: an HTML attachment must not run on this origin.
+    id: "download-forced-octet-stream",
+    file: "src/download.ts",
+    find: '"content-type": "application/octet-stream", "content-disposition"',
+    replace: '"content-type": found.mimeType, "content-disposition"',
+    projects: ["unit"],
+  },
+  {
+    // File names come from senders: control characters, direction overrides and path separators never get out.
+    id: "attachment-filename-sanitised",
+    file: "src/gmail/attachments.ts",
+    find: 'filename: safeFilename(part.filename ?? ""),',
+    replace: 'filename: part.filename ?? "",',
+    projects: ["unit"],
+  },
+  {
+    // The message body is not an attachment; get_attachment never returns raw body parts (HTML unstripped).
+    id: "attachment-not-body-part",
+    file: "src/gmail/attachments.ts",
+    find: 'if (!isAttachmentPart(part) && (mime === "text/plain" || mime === "text/html")) throw missing();',
+    replace: "void mime;",
+    projects: ["unit"],
+  },
+  {
+    // Rule 6: a Gmail answer that stops inside the file is an error, never a short file.
+    id: "attachment-stream-truncated",
+    file: "src/gmail/attachment-stream.ts",
+    find: 'if (state !== "done") throw new AttachmentStreamError("the attachment response ended before the file did");',
+    replace: "void AttachmentStreamError;",
+    projects: ["unit"],
+  },
+  {
+    // Reading stops at the byte limit even when the declared size lied.
+    id: "attachment-read-limit",
+    file: "src/gmail/attachment-stream.ts",
+    find: "if (total > maxBytes) {",
+    replace: "if (false) {",
+    projects: ["unit"],
+  },
+  {
+    // A zip bomb is stopped by counting what comes out, not by trusting the archive.
+    id: "zip-bomb-budget",
+    file: "src/gmail/zip.ts",
+    find: "if (total > maxBytes) {",
+    replace: "if (false) {",
+    projects: ["unit"],
+  },
+  {
+    // HTML attachments are stripped like HTML bodies (threat T4).
+    id: "attachment-html-stripping",
+    file: "src/gmail/documents.ts",
+    find: 'if (kind === "html") return bounded(stripHtml(decodeText(bytes, charset)));',
+    replace: 'if (kind === "html") return bounded(decodeText(bytes, charset));',
+    projects: ["unit"],
+  },
+  {
+    // The total size of a draft's attachments is bounded.
+    id: "mime-attachments-total",
+    file: "src/gmail/mime.ts",
+    find: "if (attachedBytes > MAX_ATTACHMENTS_TOTAL_BYTES) throw",
+    replace: "if (false) throw",
+    projects: ["unit"],
+  },
+  {
+    // A file name or type that was not made safe never reaches a header.
+    id: "mime-attachment-header-safe",
+    file: "src/gmail/mime.ts",
+    find: 'if (a.filename !== safeFilename(a.filename)) throw new MimeError("attachment_invalid", "An attachment\'s file name contains characters that are not allowed.");',
+    replace: "void safeFilename;",
+    projects: ["unit"],
+  },
+  {
+    // get_attachment and get_attachment_link are limited per principal.
+    id: "attachment-rate-limit",
+    file: "src/mcp/tools/attachments.ts",
+    find: 'if (!d.allowed) throw new AttachmentRefusal("rate_limited",',
+    replace: 'if (false) throw new AttachmentRefusal("rate_limited",',
+    projects: ["unit"],
+  },
 ];
 
 const only = process.argv.slice(2);

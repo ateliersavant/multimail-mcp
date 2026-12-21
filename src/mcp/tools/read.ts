@@ -34,7 +34,7 @@ export interface ReadToolDeps {
 const Account = z.string().min(3).max(254).describe("Mailbox address exactly as returned by list_accounts. Required; there is no default mailbox.");
 const GmailId = z.string().min(1).max(128);
 
-const Attachment = z.object({ filename: z.string(), mimeType: z.string(), sizeBytes: z.number(), inline: z.boolean() });
+const Attachment = z.object({ partId: z.string(), filename: z.string(), mimeType: z.string(), sizeBytes: z.number(), inline: z.boolean() });
 const Body = z.object({ text: z.string(), source: z.enum(["text/plain", "text/html", "none", "omitted"]), truncated: z.boolean(), originalChars: z.number() });
 const Headers = z.object({
   from: z.string().optional(),
@@ -170,7 +170,7 @@ export function registerReadTools(server: McpServer, deps: ReadToolDeps): void {
     "get_thread",
     {
       title: "Get thread",
-      description: `Read one thread in full from one mailbox: every message in order with its headers, its body as plain text (HTML is stripped; a body cut at the size bound is marked \`truncated\`; past the per-thread budget bodies are marked \`omitted\` and only headers remain) and its attachments listed by name, type and size only (attachments cannot be downloaded). Every result echoes the \`tenant\` it belongs to: state it when reporting. ${UNTRUSTED_NOTE}`,
+      description: `Read one thread in full from one mailbox: every message in order with its headers, its body as plain text (HTML is stripped; a body cut at the size bound is marked \`truncated\`; past the per-thread budget bodies are marked \`omitted\` and only headers remain) and its attachments listed by partId, name, type and size (read one with get_attachment; get_attachment_link gives the user a download link). Every result echoes the \`tenant\` it belongs to: state it when reporting. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ account: Account, thread_id: GmailId.describe("Thread id from search_threads.") }),
       outputSchema: GetThreadOutput,
       annotations: readOnly,
@@ -192,7 +192,7 @@ export function registerReadTools(server: McpServer, deps: ReadToolDeps): void {
     "get_message",
     {
       title: "Get message",
-      description: `Read one message from one mailbox: headers, body as plain text (HTML stripped, bounded and marked \`truncated\` if cut) and attachments by name, type and size only. Every result echoes the \`tenant\` it belongs to: state it when reporting. ${UNTRUSTED_NOTE}`,
+      description: `Read one message from one mailbox: headers, body as plain text (HTML stripped, bounded and marked \`truncated\` if cut) and attachments by partId, name, type and size (read one with get_attachment). Every result echoes the \`tenant\` it belongs to: state it when reporting. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ account: Account, message_id: GmailId.describe("Message id from get_thread.") }),
       outputSchema: GetMessageOutput,
       annotations: readOnly,

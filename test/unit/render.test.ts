@@ -61,8 +61,8 @@ describe("renderMessage", () => {
     const r = renderMessage(m);
     expect(r.body).toEqual({ text: "plain body", source: "text/plain", truncated: false, originalChars: 10 });
     expect(r.attachments).toEqual([
-      { filename: "contract.pdf", mimeType: "application/pdf", sizeBytes: 1000, inline: false },
-      { filename: "logo.png", mimeType: "image/png", sizeBytes: 20, inline: true },
+      { partId: "1", filename: "contract.pdf", mimeType: "application/pdf", sizeBytes: 1000, inline: false },
+      { partId: "2", filename: "logo.png", mimeType: "image/png", sizeBytes: 20, inline: true },
     ]);
     expect(JSON.stringify(r)).not.toContain("attachmentId"); // nothing a client could use to fetch content
     expect(r.headers).toMatchObject({ from: "Sender <s@vendor.test>", to: STUDIO_ADA, subject: "Hello", rfc822MessageId: "<m1@fake.test>" });
@@ -120,8 +120,8 @@ describe("renderMessage", () => {
     const { body, attachments } = renderBody(payload, 100);
     expect(body.text).toBe("deep text");
     expect(attachments).toEqual([
-      { filename: "", mimeType: "image/gif", sizeBytes: 4, inline: true },
-      { filename: "", mimeType: "text/calendar", sizeBytes: 15, inline: true },
+      { partId: "", filename: "", mimeType: "image/gif", sizeBytes: 4, inline: true },
+      { partId: "", filename: "", mimeType: "text/calendar", sizeBytes: 15, inline: true },
     ]);
   });
 });
